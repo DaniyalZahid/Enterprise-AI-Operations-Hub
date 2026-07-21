@@ -1,0 +1,6 @@
+{
+  "operation": "maskPII",
+  "payload": {
+    "note": "Contact jane.doe@yourco.com or +92 300 1234567, card 4111 1111 1111 1111, IBAN GB29NWBK60161331926819"
+  }
+}

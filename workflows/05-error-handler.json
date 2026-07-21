@@ -1,0 +1,395 @@
+{
+  "name": "05 - Error Handler Workflow",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "b2efc418-25de-4bff-84a1-7a7ce83ca2d0",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "requestId"
+            },
+            {
+              "name": "aiError"
+            },
+            {
+              "name": "subject"
+            },
+            {
+              "name": "sender"
+            }
+          ]
+        }
+      },
+      "id": "7d3c16f9-33b7-4d30-836d-d935387d2587",
+      "name": "When Called Directly",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -880,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Accepts either the Error Trigger envelope or a direct sub-workflow call\nconst j = $json;\nconst isTrigger = !!j.execution;\nconst rec = {\n  errorId: 'ERR-' + Date.now(),\n  timestamp: new Date().toISOString(),\n  sourceWorkflow: isTrigger ? (j.workflow?.name || 'unknown') : ($json.sourceWorkflow || 'direct-call'),\n  failedNode: isTrigger ? (j.execution?.lastNodeExecuted || 'unknown') : 'reported',\n  errorMessage: isTrigger ? (j.execution?.error?.message || 'unknown') : (j.aiError || j.errorMessage || 'reported failure'),\n  executionUrl: isTrigger ? (j.execution?.url || '') : '',\n  requestId: j.requestId || j.execution?.error?.context?.requestId || '',\n  retryCount: j.retryCount || 0,\n  raw: JSON.stringify(j).slice(0, 4000)\n};\n// crude severity heuristic\nconst msg = rec.errorMessage.toLowerCase();\nrec.severity = /auth|credential|401|403|quota|billing/.test(msg) ? 'critical'\n             : /timeout|429|rate/.test(msg) ? 'warning' : 'error';\nreturn [{ json: rec }];\n"
+      },
+      "id": "1bf8c674-2e17-4565-85b6-74cf3d713341",
+      "name": "Normalize Error Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -620,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Errors",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "788f4f49-5d74-48a9-b584-d29578ca82ce",
+      "name": "Write Error Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -400,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "7c54dfc0-1ffd-49eb-b220-d2318c9604c2",
+      "name": "Write Audit (Error)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -180,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "c920d4b6-24c1-4cab-b8b4-d312b8968d0d",
+      "name": "Critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        40,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_ALERTS_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:rotating_light: *{{ $json.severity.toUpperCase() }}* in `{{ $json.sourceWorkflow }}` / node `{{ $json.failedNode }}`\n> {{ $json.errorMessage }}\nRequest: {{ $json.requestId || 'n/a' }} \u2014 {{ $json.executionUrl }}",
+        "otherOptions": {}
+      },
+      "id": "fdab127a-9f9f-4ce4-bb15-6a76c0fc3e05",
+      "name": "Slack Admin Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        200
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $env.AIOPS_ADMIN_EMAIL }}",
+        "subject": "=[AI-Ops CRITICAL] {{ $json.sourceWorkflow }} \u2014 {{ $json.failedNode }}",
+        "emailType": "html",
+        "message": "=<p><b>{{ $json.errorMessage }}</b></p><p>Error ID: {{ $json.errorId }}<br>Request: {{ $json.requestId }}<br>Time: {{ $json.timestamp }}</p><p><a href=\"{{ $json.executionUrl }}\">Open execution</a></p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "f2ce09f9-b48c-4e1b-ab89-e30bbe7d424c",
+      "name": "Email Admin",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        500,
+        200
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_OPS_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:warning: {{ $json.severity }} in `{{ $json.sourceWorkflow }}`: {{ $json.errorMessage }} ({{ $json.errorId }})",
+        "otherOptions": {}
+      },
+      "id": "e681844f-b7f2-4beb-8a29-8ee6bd5b94bf",
+      "name": "Non-Critical Slack Note",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        420
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {},
+      "id": "73c7be78-6a30-4089-9082-ca99f85a7ae4",
+      "name": "Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        720,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Normalize Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When Called Directly": {
+      "main": [
+        [
+          {
+            "node": "Normalize Error Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Error Payload": {
+      "main": [
+        [
+          {
+            "node": "Write Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Error Log": {
+      "main": [
+        [
+          {
+            "node": "Write Audit (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Audit (Error)": {
+      "main": [
+        [
+          {
+            "node": "Critical?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Critical?": {
+      "main": [
+        [
+          {
+            "node": "Slack Admin Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Non-Critical Slack Note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Admin Alert": {
+      "main": [
+        [
+          {
+            "node": "Email Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Admin": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Non-Critical Slack Note": {
+      "main": [
+        [
+          {
+            "node": "Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "error-handling"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

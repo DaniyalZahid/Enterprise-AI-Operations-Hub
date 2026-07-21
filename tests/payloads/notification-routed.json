@@ -1,0 +1,13 @@
+{
+  "requestId": "REQ-20260720-TEST0001",
+  "sender": "jane.doe@yourco.com",
+  "subject": "Invoice approval needed",
+  "department": "Finance",
+  "category": "Invoice approval",
+  "priority": "P2",
+  "summary": "Approve Meridian Ltd invoice of USD 15,400 for July consulting; payment due before the 28th.",
+  "assignedOwner": "Accounts Payable",
+  "dueDate": "2026-07-22T08:15:00.000Z",
+  "status": "routed",
+  "notifyChannel": "all"
+}

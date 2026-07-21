@@ -1,0 +1,1091 @@
+{
+  "name": "01 - Main Intake Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "={{ $env.AIOPS_GMAIL_QUERY || 'in:inbox is:unread' }}"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "c4aa35ce-e82b-4d63-9239-aa0ab85c9de6",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1360,
+        300
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Normalize Gmail payload into the canonical Request envelope\nconst items = $input.all();\nreturn items.map(item => {\n  const j = item.json;\n  const headers = j.headers || {};\n  const attachments = Object.keys(item.binary || {});\n  return {\n    json: {\n      messageId: j.id || j.messageId,\n      threadId: j.threadId,\n      subject: j.subject || headers.subject || '(no subject)',\n      body: (j.textPlain || j.textHtml || j.snippet || '').toString().slice(0, 50000),\n      sender: j.from?.value?.[0]?.address || j.from || headers.from || 'unknown',\n      cc: j.cc?.value?.map(v => v.address).join(';') || headers.cc || '',\n      receivedAt: j.date || headers.date || new Date().toISOString(),\n      attachmentKeys: attachments,\n      attachmentCount: attachments.length,\n      source: 'gmail',\n      status: 'received'\n    },\n    binary: item.binary\n  };\n});\n"
+      },
+      "id": "2d66d115-3703-4bac-80a7-656685d90db6",
+      "name": "Normalize Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "$execution.customData.set('t0', String(Date.now()));\nreturn $input.all();"
+      },
+      "id": "0810452a-cd3a-4fa4-b777-558b7fadfb04",
+      "name": "Mark Start Time",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hash",
+        "type": "SHA256",
+        "value": "={{ $json.messageId + '|' + $json.threadId + '|' + $json.sender }}",
+        "dataPropertyName": "requestHash"
+      },
+      "id": "e365001f-f1f3-41c5-b1cb-1da5c7e10c25",
+      "name": "Request Hash (SHA256)",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        -700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "options": {},
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "requestHash",
+              "lookupValue": "={{ $json.requestHash }}"
+            }
+          ]
+        }
+      },
+      "id": "1f2a42cc-8870-427a-bfa4-136875de0c43",
+      "name": "Lookup Existing Requests",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -480,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Re-join the lookup result with the original request; flag duplicates\nconst original = $('Request Hash (SHA256)').first().json;\nconst matches = $input.all().filter(i => i.json && i.json.requestHash === original.requestHash);\nreturn [{ json: { ...original, isDuplicate: matches.length > 0, duplicateOf: matches[0]?.json?.requestId || null } }];\n"
+      },
+      "id": "0b6bd860-4e4d-43ae-9976-0699e98d1036",
+      "name": "Duplicate Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.isDuplicate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "552e9ac2-22a9-4509-88e2-e3dbc3cd4c72",
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "5aa62fc5-b39c-42fc-b156-5f06509aa9ad",
+      "name": "Log Duplicate (Audit)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        180,
+        120
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_OPS_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:repeat: Duplicate request ignored \u2014 `{{ $json.subject }}` from {{ $json.sender }} (matches {{ $json.duplicateOf }})",
+        "otherOptions": {}
+      },
+      "id": "90d329bf-a6b3-420e-9046-d25006ad3876",
+      "name": "Notify Duplicate (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        400,
+        120
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {},
+      "id": "0b03ad6b-1897-49c5-bfa4-e09bf9ba8796",
+      "name": "Stop (Duplicate)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        620,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.attachmentCount }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "b406ab74-a3cc-4045-b98b-7ac84b2d16c3",
+      "name": "Has Attachments?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        180,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Emit one item per binary attachment so each file is processed independently\nconst src = $('Duplicate Gate').first();\nconst bin = $input.first().binary || {};\nconst out = [];\nfor (const key of Object.keys(bin)) {\n  const ext = (bin[key].fileName || '').split('.').pop().toLowerCase();\n  out.push({ json: { ...src.json, fileKey: key, fileName: bin[key].fileName, fileExt: ext,\n                     mimeType: bin[key].mimeType }, binary: { data: bin[key] } });\n}\nreturn out.length ? out : [{ json: { ...src.json, fileKey: null } }];\n"
+      },
+      "id": "62222f12-11c2-47ea-a590-4022d58b5936",
+      "name": "Split Attachments",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "f9d4b311-dec2-4f0b-a32e-5b7765dca78d",
+      "name": "Batch Attachments",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        620,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.fileExt }}",
+                    "rightValue": "pdf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pdf"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.fileExt }}",
+                    "rightValue": "xlsx",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "xlsx"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.fileExt }}",
+                    "rightValue": "csv",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "csv"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ ['png','jpg','jpeg','gif','webp'].includes($json.fileExt) }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "image"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.fileExt }}",
+                    "rightValue": "zip",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "zip"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "text"
+        }
+      },
+      "id": "616f793e-b4cb-4600-bdfe-3b7d0693c6cf",
+      "name": "Route by File Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        840,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "2952891f-81c0-49cd-86e0-0a5e8e03ce92",
+      "name": "Extract PDF Text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {
+          "includeEmptyCells": false
+        }
+      },
+      "id": "d837c62f-2144-4ebe-84c2-6b41de5bdbdf",
+      "name": "Extract XLSX",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        420
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "b149f67a-00bd-4fcd-a476-d9f49ed3a587",
+      "name": "Extract CSV",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        540
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', messages: [{ role: 'user', content: [ { type: 'text', text: 'Perform OCR. Return ALL text visible in this image, verbatim, no commentary.' }, { type: 'image_url', image_url: { url: 'data:' + $json.mimeType + ';base64,' + $binary.data.data } } ] }], max_tokens: 2000 }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "d2d2654d-e4e2-4012-bd66-01415418b56f",
+      "name": "OCR Image (OpenAI Vision)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        660
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "decompress",
+        "binaryPropertyName": "data",
+        "outputPrefix": "file_"
+      },
+      "id": "7a21d9de-52c5-4a2a-bb03-42098b6eb34e",
+      "name": "Decompress ZIP",
+      "type": "n8n-nodes-base.compression",
+      "typeVersion": 1.1,
+      "position": [
+        1080,
+        780
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "text",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "b6b7d8e9-d75f-48b7-9def-4b1a827a31ce",
+      "name": "Extract Text/DOCX Fallback",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        900
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Flatten whatever each extractor produced into { fileName, extractedText }\nconst out = [];\nfor (const item of $input.all()) {\n  const j = item.json;\n  let text = '';\n  if (typeof j.text === 'string') text = j.text;                       // PDF / text\n  else if (j.choices) text = j.choices[0]?.message?.content || '';     // OCR via OpenAI\n  else if (Array.isArray(j.data)) text = JSON.stringify(j.data);       // sheets / csv rows\n  else text = JSON.stringify(j).slice(0, 20000);\n  out.push({ json: { fileName: j.fileName || 'attachment', extractedText: text.slice(0, 30000) } });\n}\nreturn out;\n"
+      },
+      "id": "04ebe3d8-5756-4875-8b53-9caebe2e2ce2",
+      "name": "Normalize Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Combine email body + all attachment texts into one context blob\nconst base = $('Duplicate Gate').first().json;\nconst parts = $input.all().map(i => `--- FILE: ${i.json.fileName} ---\\n${i.json.extractedText}`);\nconst requestId = 'REQ-' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-' +\n                  base.requestHash.slice(0, 8).toUpperCase();\nreturn [{ json: { ...base, requestId,\n  fullContent: `EMAIL SUBJECT: ${base.subject}\\nFROM: ${base.sender}\\n\\nBODY:\\n${base.body}\\n\\n${parts.join('\\n\\n')}`.slice(0, 100000)\n} }];\n"
+      },
+      "id": "34e09bec-daf0-4ae5-8e97-1d9400d8b334",
+      "name": "Merge Content With Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst base = $json;\nconst requestId = 'REQ-' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-' +\n                  base.requestHash.slice(0, 8).toUpperCase();\nreturn [{ json: { ...base, requestId,\n  fullContent: `EMAIL SUBJECT: ${base.subject}\\nFROM: ${base.sender}\\n\\nBODY:\\n${base.body}` } }];\n"
+      },
+      "id": "6e6463cd-60db-45db-80d6-f605d3effaf0",
+      "name": "No-Attachment Passthrough",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "71a83bac-692e-4dc1-a2b9-2178a33e55b2",
+      "name": "Register Request",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1780,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "02 - AI Processing Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "0b74d5be-2b96-4ffb-81a5-985172a032c0",
+      "name": "Call AI Processing",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        400
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structured audit-log record for the Shared Utility / Audit sheet\nconst now = new Date();\nreturn [{ json: {\n  workflow: '01 - Main Intake',\n  node: 'Call AI Processing',\n  timestamp: now.toISOString(),\n  durationMs: $execution?.customData?.get?.('t0') ? (now.getTime() - Number($execution.customData.get('t0'))) : null,\n  input: JSON.stringify($json).slice(0, 5000),\n  status: 'success',\n  retryCount: $json.retryCount || 0,\n  executionId: $execution.id,\n}}];"
+      },
+      "id": "ba1930fb-54cc-4db8-88a3-cc2aa156d2c7",
+      "name": "Intake Audit Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "cbff8167-d7fc-4bf2-b790-8011b72e868e",
+      "name": "Write Audit (Intake)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2440,
+        340
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "05 - Error Handler Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "22744d4b-4c8e-4b50-8e50-382606b34569",
+      "name": "Call Error Handler (Intake)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2220,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email": {
+      "main": [
+        [
+          {
+            "node": "Mark Start Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Start Time": {
+      "main": [
+        [
+          {
+            "node": "Request Hash (SHA256)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Hash (SHA256)": {
+      "main": [
+        [
+          {
+            "node": "Lookup Existing Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Existing Requests": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Gate": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Log Duplicate (Audit)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Attachments?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Duplicate (Audit)": {
+      "main": [
+        [
+          {
+            "node": "Notify Duplicate (Slack)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Duplicate (Slack)": {
+      "main": [
+        [
+          {
+            "node": "Stop (Duplicate)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Attachments?": {
+      "main": [
+        [
+          {
+            "node": "Split Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No-Attachment Passthrough",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Attachments": {
+      "main": [
+        [
+          {
+            "node": "Batch Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Attachments": {
+      "main": [
+        [
+          {
+            "node": "Merge Content With Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route by File Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by File Type": {
+      "main": [
+        [
+          {
+            "node": "Extract PDF Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OCR Image (OpenAI Vision)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Decompress ZIP",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Text/DOCX Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decompress ZIP": {
+      "main": [
+        [
+          {
+            "node": "Extract Text/DOCX Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract PDF Text": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract XLSX": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR Image (OpenAI Vision)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text/DOCX Fallback": {
+      "main": [
+        [
+          {
+            "node": "Normalize Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Extraction": {
+      "main": [
+        [
+          {
+            "node": "Batch Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Content With Email": {
+      "main": [
+        [
+          {
+            "node": "Register Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No-Attachment Passthrough": {
+      "main": [
+        [
+          {
+            "node": "Register Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register Request": {
+      "main": [
+        [
+          {
+            "node": "Call AI Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call AI Processing": {
+      "main": [
+        [
+          {
+            "node": "Intake Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call Error Handler (Intake)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intake Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Write Audit (Intake)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "intake"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

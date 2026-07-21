@@ -1,0 +1,7 @@
+{
+  "requestId": "REQ-20260720-TEST0001",
+  "aiError": "JSON parse failed after retry: Unexpected token",
+  "subject": "Invoice approval needed",
+  "sender": "jane.doe@yourco.com",
+  "sourceWorkflow": "02 - AI Processing Workflow"
+}

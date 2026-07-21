@@ -1,0 +1,10 @@
+{
+  "requestId": "REQ-20260720-TEST0001",
+  "requestHash": "abc123def456",
+  "messageId": "MSG-TEST-1",
+  "threadId": "THR-TEST-1",
+  "subject": "Invoice approval needed - Vendor Meridian Ltd",
+  "sender": "jane.doe@yourco.com",
+  "receivedAt": "2026-07-20T08:15:00.000Z",
+  "fullContent": "EMAIL SUBJECT: Invoice approval needed - Vendor Meridian Ltd\nFROM: jane.doe@yourco.com\n\nBODY:\nHi team, please approve the attached invoice from Meridian Ltd for USD 15,400 covering July consulting services. We need payment released before the 28th to keep the discount. Thanks, Jane\n\n--- FILE: sample-invoice.csv ---\nitem,amount\nConsulting July,15400"
+}

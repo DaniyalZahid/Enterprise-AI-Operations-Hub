@@ -1,0 +1,605 @@
+{
+  "name": "03 - Notification Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "requestId"
+            },
+            {
+              "name": "sender"
+            },
+            {
+              "name": "subject"
+            },
+            {
+              "name": "department"
+            },
+            {
+              "name": "category"
+            },
+            {
+              "name": "priority"
+            },
+            {
+              "name": "summary"
+            },
+            {
+              "name": "assignedOwner"
+            },
+            {
+              "name": "dueDate"
+            },
+            {
+              "name": "status"
+            },
+            {
+              "name": "notifyChannel"
+            }
+          ]
+        }
+      },
+      "id": "399bb8ed-be97-4918-8029-939267b52c59",
+      "name": "When Notification Requested",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Reusable template registry \u2014 one place to add new notification types\nconst j = $json;\nconst templates = {\n  routed: {\n    subjectLine: `[${j.requestId}] We received your ${j.category} request`,\n    headline: 'Your request has been logged and routed',\n    tone: 'reassuring, professional'\n  },\n  approved: {\n    subjectLine: `[${j.requestId}] Approved \u2014 ${j.category}`,\n    headline: 'Your request was approved',\n    tone: 'positive, concise'\n  },\n  escalated: {\n    subjectLine: `[${j.requestId}] Escalated for review`,\n    headline: 'Your request needs additional review',\n    tone: 'calm, transparent'\n  },\n  rejected: {\n    subjectLine: `[${j.requestId}] Update on your request`,\n    headline: 'Your request could not be approved as submitted',\n    tone: 'empathetic, action-oriented'\n  }\n};\nconst key = templates[j.status] ? j.status : 'routed';\nreturn [{ json: { ...j, template: templates[key], templateKey: key,\n                  notifyChannel: j.notifyChannel || 'all' } }];\n"
+      },
+      "id": "06c18edf-5027-4b93-8895-e682724f986e",
+      "name": "Select Template",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', temperature: 0.4, messages: [ { role: 'system', content: 'Write the BODY of a corporate HTML email (inline CSS, no <html>/<head> wrapper, max 200 words). Warm but professional. Use the tone provided. Address the requester directly. Include a details table for request id, department, priority, owner and due date. Return HTML only.' }, { role: 'user', content: 'Tone: ' + $json.template.tone + '\nHeadline: ' + $json.template.headline + '\nRequester email: ' + $json.sender + '\nRequest: ' + JSON.stringify({ id: $json.requestId, department: $json.department, category: $json.category, priority: $json.priority, owner: $json.assignedOwner, due: $json.dueDate, summary: $json.summary }) } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "eb56d9fd-27c7-4b5b-8d6a-d8e87277deb6",
+      "name": "Personalize Email (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -440,
+        300
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $('Select Template').first().json;\nconst html = $json.choices?.[0]?.message?.content || `<p>${j.template.headline}</p>`;\nconst slackText = `*${j.template.headline}*\\n> ${j.summary}\\n\u2022 Request: \\`${j.requestId}\\` \u2022 Dept: ${j.department} \u2022 Priority: ${j.priority} \u2022 Owner: ${j.assignedOwner}`;\nreturn [{ json: { ...j, emailHtml: html, slackText, teamsText: slackText.replace(/\\*/g, '**') } }];\n"
+      },
+      "id": "b40d03d7-5253-4715-af64-7d0477491a9d",
+      "name": "Assemble Message Set",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ ['slack','all'].includes($json.notifyChannel) }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "slack"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ ['teams','all'].includes($json.notifyChannel) }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "teams"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ ['email','all'].includes($json.notifyChannel) }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "email"
+            }
+          ]
+        },
+        "options": {
+          "allMatchingOutputs": true
+        }
+      },
+      "id": "8620a91e-b7d4-4358-860a-4a60ddef5b92",
+      "name": "Route by Channel",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_OPS_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "={{ $json.slackText }}",
+        "otherOptions": {}
+      },
+      "id": "782266d6-5a92-442d-ad2b-84239feebbdf",
+      "name": "Post to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        240,
+        140
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "chatMessage",
+        "operation": "create",
+        "chatId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_TEAMS_CHAT_ID }}",
+          "mode": "id"
+        },
+        "messageType": "html",
+        "message": "={{ $json.emailHtml }}"
+      },
+      "id": "f0d339f3-3608-4c98-9b04-f8f5f2808877",
+      "name": "Post to Teams",
+      "type": "n8n-nodes-base.microsoftTeams",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "credentials": {
+        "microsoftTeamsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Microsoft Teams OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.sender }}",
+        "subject": "={{ $json.template.subjectLine }}",
+        "emailType": "html",
+        "message": "={{ $json.emailHtml }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "6eea5032-4817-4f13-8499-c3434a189248",
+      "name": "Send HTML Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        460
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "id": "d98509e4-6ff5-4cdb-8ac8-179e323b7060",
+      "name": "Merge Channel Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst items = $input.all();\nconst failures = items.filter(i => i.json?.error);\nreturn [{ json: { requestId: items[0]?.json?.requestId, delivered: items.length - failures.length,\n                  failed: failures.length, failures: failures.map(f => f.json.error?.message || 'unknown') } }];\n"
+      },
+      "id": "e9d691a0-2ed5-45f7-a557-e8f0451ab794",
+      "name": "Any Delivery Failures?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.failed }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "010a88a3-fae6-4835-a993-31d1ef91ea5e",
+      "name": "Failure Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        920,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "05 - Error Handler Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "8566178f-c686-4374-a5a0-660005ba14c3",
+      "name": "Report Delivery Failure",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "961ca41f-eab6-4796-894c-4e2e235aee5a",
+      "name": "Log Notification (Audit)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "When Notification Requested": {
+      "main": [
+        [
+          {
+            "node": "Select Template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Template": {
+      "main": [
+        [
+          {
+            "node": "Personalize Email (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Personalize Email (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Assemble Message Set",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Message Set": {
+      "main": [
+        [
+          {
+            "node": "Route by Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Channel": {
+      "main": [
+        [
+          {
+            "node": "Post to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post to Teams",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send HTML Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Slack": {
+      "main": [
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post to Teams": {
+      "main": [
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Send HTML Email": {
+      "main": [
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 2
+          }
+        ],
+        [
+          {
+            "node": "Merge Channel Results",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge Channel Results": {
+      "main": [
+        [
+          {
+            "node": "Any Delivery Failures?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Delivery Failures?": {
+      "main": [
+        [
+          {
+            "node": "Failure Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failure Gate": {
+      "main": [
+        [
+          {
+            "node": "Report Delivery Failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Notification (Audit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Report Delivery Failure": {
+      "main": [
+        [
+          {
+            "node": "Log Notification (Audit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "notifications"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

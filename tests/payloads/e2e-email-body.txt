@@ -1,0 +1,12 @@
+Subject: Laptop request for new hire starting August 3rd
+
+Hi IT team,
+
+Our new data analyst Ahmed Khan starts on August 3rd. He needs a laptop
+(standard analyst spec, 32GB RAM), VPN access, and licenses for Power BI
+and the SQL toolchain. His manager is Sara Malik. Budget code OPS-2214.
+
+Please confirm before end of week.
+
+Thanks,
+Sara

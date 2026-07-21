@@ -1,0 +1,781 @@
+{
+  "name": "06 - Escalation Workflow (Approvals)",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "requestId"
+            },
+            {
+              "name": "approvalChain"
+            },
+            {
+              "name": "sender"
+            },
+            {
+              "name": "category"
+            },
+            {
+              "name": "summary"
+            },
+            {
+              "name": "priority"
+            },
+            {
+              "name": "department"
+            },
+            {
+              "name": "detectedAmount"
+            }
+          ]
+        }
+      },
+      "id": "f41ed41a-1836-46e4-8f27-55914eff7507",
+      "name": "When Approval Requested",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json;\nconst chain = JSON.parse(j.approvalChain || '[\"manager\"]');\nconst approverMap = {\n  'manager': $env.AIOPS_APPROVER_MANAGER,\n  'director': $env.AIOPS_APPROVER_DIRECTOR,\n  'it-director': $env.AIOPS_APPROVER_IT_DIRECTOR,\n  'procurement-director': $env.AIOPS_APPROVER_PROC_DIRECTOR,\n  'finance': $env.AIOPS_APPROVER_FINANCE,\n  'cfo': $env.AIOPS_APPROVER_CFO,\n  'legal-counsel': $env.AIOPS_APPROVER_LEGAL\n};\nreturn [{ json: { ...j, chain, level: 0, currentRole: chain[0],\n  currentApprover: approverMap[chain[0]] || $env.AIOPS_ADMIN_EMAIL,\n  approverMap: JSON.stringify(approverMap), reminders: 0,\n  approvalId: 'APR-' + j.requestId + '-L0' } }];\n"
+      },
+      "id": "3e889f48-fa70-4d61-8fca-37431067786e",
+      "name": "Init Approval State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Approvals",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "approvalId"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "0e9afeba-57ae-45c1-bb22-a6b106e2f9d3",
+      "name": "Record Pending Approval",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -660,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.currentApprover }}",
+        "subject": "=[ACTION] Approve {{ $json.requestId }} \u2014 {{ $json.category }} ({{ $json.priority }})",
+        "emailType": "html",
+        "message": "=<p>An automated request requires your approval as <b>{{ $json.currentRole }}</b>.</p><table style=\"border-collapse:collapse\"><tr><td style=\"padding:4px 12px\"><b>Request</b></td><td>{{ $json.requestId }}</td></tr><tr><td style=\"padding:4px 12px\"><b>Department</b></td><td>{{ $json.department }}</td></tr><tr><td style=\"padding:4px 12px\"><b>Summary</b></td><td>{{ $json.summary }}</td></tr><tr><td style=\"padding:4px 12px\"><b>Amount</b></td><td>{{ $json.detectedAmount || 'n/a' }}</td></tr></table><p><a href=\"{{ $execution.resumeUrl }}?action=approve\" style=\"background:#16a34a;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none\">Approve</a>&nbsp;&nbsp;<a href=\"{{ $execution.resumeUrl }}?action=reject\" style=\"background:#dc2626;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none\">Reject</a></p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "c51e2c2b-9815-4cae-a13b-5498af4584b5",
+      "name": "Send Approval Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -440,
+        300
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "options": {
+          "webhookSuffix": "={{ $json.approvalId }}"
+        },
+        "limitWaitTime": true,
+        "limitType": "afterTimeInterval",
+        "resumeAmount": 24,
+        "resumeUnit": "hours"
+      },
+      "id": "9adddeb4-c670-4e91-bb85-dc7c150219f6",
+      "name": "Wait for Decision (24h)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Webhook resume delivers query params; timeout resume delivers nothing\nconst j = $json;\nconst action = j.query?.action || j.action || null;\nconst state = $('Init Approval State').first().json;\nconst merged = { ...state, ...j };\nif (action === 'approve') merged.decision = 'approved';\nelse if (action === 'reject') merged.decision = 'rejected';\nelse merged.decision = 'timeout';\nreturn [{ json: merged }];\n"
+      },
+      "id": "6a27ddb5-5ba8-49a2-8684-af3701f1df58",
+      "name": "Interpret Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "approved",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "approved"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "rejected",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "rejected"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "timeout",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "timeout"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "eb57a4e6-780a-4845-9fe3-9d0119414b7d",
+      "name": "Decision Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.level + 1 < $json.chain.length }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "c96921b9-e155-4265-bd45-c2b6dc6ad003",
+      "name": "More Levels?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json;\nconst level = j.level + 1;\nconst map = JSON.parse(j.approverMap);\nreturn [{ json: { ...j, level, currentRole: j.chain[level],\n  currentApprover: map[j.chain[level]] || $env.AIOPS_ADMIN_EMAIL,\n  reminders: 0, approvalId: 'APR-' + j.requestId + '-L' + level } }];\n"
+      },
+      "id": "153ba4da-5386-41bb-b405-fb0751e8844b",
+      "name": "Advance to Next Level",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, status: 'approved', approvedAt: new Date().toISOString() } }];"
+      },
+      "id": "589e1e4e-6a0a-4308-a2e3-5c9e8994a7ac",
+      "name": "Mark Fully Approved",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, status: 'rejected', rejectedAt: new Date().toISOString() } }];"
+      },
+      "id": "ceeb052b-3aad-4b1d-a26c-891ef2de5aa8",
+      "name": "Mark Rejected",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.reminders }}",
+              "rightValue": 2,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "952c0bea-0bea-431d-8cb4-4f58068aeef7",
+      "name": "Reminder Budget Left?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        460,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.currentApprover }}",
+        "subject": "=[REMINDER {{ $json.reminders + 1 }}/2] Approval pending \u2014 {{ $json.requestId }}",
+        "emailType": "html",
+        "message": "=<p>This approval is still pending and will escalate automatically if not actioned.</p><p><a href=\"{{ $execution.resumeUrl }}?action=approve\">Approve</a> | <a href=\"{{ $execution.resumeUrl }}?action=reject\">Reject</a></p>",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7c89040c-64cb-4f2a-b078-19c71e078c29",
+      "name": "Send Reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        680,
+        440
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ...$json, reminders: ($json.reminders || 0) + 1 } }];"
+      },
+      "id": "118bc699-c9f6-485a-818c-625de692f776",
+      "name": "Bump Reminder Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// No response after reminders \u2014 escalate to next level or admin\nconst j = $json;\nconst map = JSON.parse(j.approverMap);\nconst level = Math.min(j.level + 1, j.chain.length - 1);\nconst escalatedTo = (level !== j.level) ? (map[j.chain[level]] || $env.AIOPS_ADMIN_EMAIL) : $env.AIOPS_ADMIN_EMAIL;\nreturn [{ json: { ...j, status: 'escalated', level, currentRole: j.chain[level] || 'admin',\n  currentApprover: escalatedTo, reminders: 0,\n  approvalId: 'APR-' + j.requestId + '-ESC' + level } }];\n"
+      },
+      "id": "18390d0c-0953-4f77-8b82-604df2f01155",
+      "name": "Escalate Past Approver",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_ALERTS_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:hourglass_flowing_sand: Approval for `{{ $json.requestId }}` escalated to {{ $json.currentRole }} ({{ $json.currentApprover }}) after timeout.",
+        "otherOptions": {}
+      },
+      "id": "d5bdaff6-cbcd-4f6b-9ed2-7ce137c7910c",
+      "name": "Slack Escalation Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        900,
+        600
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Approvals",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "approvalId"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "e9149c7d-2f07-4886-84b2-f61a02857d85",
+      "name": "Update Approval Record",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1140,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "requestId"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "829e3163-5964-4a9e-a39f-0efa4b341a45",
+      "name": "Update Request Status",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1360,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "03 - Notification Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "86ae3dcc-a2e2-495a-a5e1-2d39ac771f78",
+      "name": "Notify Outcome",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1580,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When Approval Requested": {
+      "main": [
+        [
+          {
+            "node": "Init Approval State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Approval State": {
+      "main": [
+        [
+          {
+            "node": "Record Pending Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Pending Approval": {
+      "main": [
+        [
+          {
+            "node": "Send Approval Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approval Email": {
+      "main": [
+        [
+          {
+            "node": "Wait for Decision (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Decision (24h)": {
+      "main": [
+        [
+          {
+            "node": "Interpret Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Interpret Decision": {
+      "main": [
+        [
+          {
+            "node": "Decision Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Router": {
+      "main": [
+        [
+          {
+            "node": "More Levels?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reminder Budget Left?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "More Levels?": {
+      "main": [
+        [
+          {
+            "node": "Advance to Next Level",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Fully Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Advance to Next Level": {
+      "main": [
+        [
+          {
+            "node": "Record Pending Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder Budget Left?": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Past Approver",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reminder": {
+      "main": [
+        [
+          {
+            "node": "Bump Reminder Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bump Reminder Count": {
+      "main": [
+        [
+          {
+            "node": "Wait for Decision (24h)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate Past Approver": {
+      "main": [
+        [
+          {
+            "node": "Slack Escalation Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Escalation Alert": {
+      "main": [
+        [
+          {
+            "node": "Record Pending Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Fully Approved": {
+      "main": [
+        [
+          {
+            "node": "Update Approval Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Rejected": {
+      "main": [
+        [
+          {
+            "node": "Update Approval Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Approval Record": {
+      "main": [
+        [
+          {
+            "node": "Update Request Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Request Status": {
+      "main": [
+        [
+          {
+            "node": "Notify Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "approvals"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

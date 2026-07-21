@@ -1,0 +1,1169 @@
+{
+  "name": "02 - AI Processing Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "requestId"
+            },
+            {
+              "name": "fullContent"
+            },
+            {
+              "name": "sender"
+            },
+            {
+              "name": "subject"
+            },
+            {
+              "name": "threadId"
+            },
+            {
+              "name": "messageId"
+            },
+            {
+              "name": "requestHash"
+            },
+            {
+              "name": "receivedAt"
+            }
+          ]
+        }
+      },
+      "id": "4cdbf84c-7327-47f9-860f-41a32b75b0c6",
+      "name": "When Called by Intake",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -1200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', temperature: 0.1, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: \"You are an enterprise request-triage engine. Analyse the business request and return ONLY a JSON object with exactly these keys: department (HR|IT|Finance|Procurement|Operations|Legal), category (string), priority (P1|P2|P3|P4), urgency (immediate|high|normal|low), sentiment (positive|neutral|negative|frustrated), requiredAction (string), summary (string, max 60 words), entities (object: people, dates, amounts, systems, vendors \\u2014 arrays), requestedApprovals (array of strings), estimatedEffortHours (number), suggestedOwner (string: role title), confidence (number 0-1). No markdown, no prose, JSON only.\" }, { role: 'user', content: $json.fullContent } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "cfe1ddd7-eead-4900-a907-0c07d93303d4",
+      "name": "Classify Request (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        400
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Validate the model output strictly; annotate item with parse status\nconst base = $('When Called by Intake').first().json;\nconst raw = $json.choices?.[0]?.message?.content || '';\nconst required = ['department','category','priority','urgency','sentiment','requiredAction',\n                  'summary','entities','requestedApprovals','estimatedEffortHours','suggestedOwner','confidence'];\nlet parsed = null, valid = false, error = '';\ntry {\n  parsed = JSON.parse(raw.replace(/```json|```/g, '').trim());\n  const missing = required.filter(k => !(k in parsed));\n  const deptOk = ['HR','IT','Finance','Procurement','Operations','Legal'].includes(parsed.department);\n  if (missing.length) error = 'Missing keys: ' + missing.join(', ');\n  else if (!deptOk) error = 'Invalid department: ' + parsed.department;\n  else valid = true;\n} catch (e) { error = 'JSON parse failed: ' + e.message; }\nreturn [{ json: { ...base, aiRaw: raw.slice(0, 8000), classification: parsed, aiValid: valid,\n                  aiError: error, retryCount: $json.retryCount || 0 } }];\n"
+      },
+      "id": "b5c5e423-983d-48f2-80a8-9a8558c632d5",
+      "name": "Validate AI JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -720,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.aiValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a1cb9c22-53f4-42dd-bd37-4ba83daab933",
+      "name": "JSON Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "3326930e-4ecf-4062-bbc4-c4adfabd3444",
+      "name": "Backoff Before Retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -280,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', temperature: 0, response_format: { type: 'json_object' }, messages: [ { role: 'system', content: \"You are an enterprise request-triage engine. Analyse the business request and return ONLY a JSON object with exactly these keys: department (HR|IT|Finance|Procurement|Operations|Legal), category (string), priority (P1|P2|P3|P4), urgency (immediate|high|normal|low), sentiment (positive|neutral|negative|frustrated), requiredAction (string), summary (string, max 60 words), entities (object: people, dates, amounts, systems, vendors \\u2014 arrays), requestedApprovals (array of strings), estimatedEffortHours (number), suggestedOwner (string: role title), confidence (number 0-1). No markdown, no prose, JSON only.\" }, { role: 'user', content: $json.fullContent }, { role: 'user', content: 'Your previous answer was invalid (' + ($json.aiError || 'malformed') + '). Return the corrected JSON object ONLY.' } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "da654f65-1bc5-4be0-94d2-67c0bd8f687c",
+      "name": "Retry Classification (Strict)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -60,
+        560
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Validate the model output strictly; annotate item with parse status\nconst base = $('When Called by Intake').first().json;\nconst raw = $json.choices?.[0]?.message?.content || '';\nconst required = ['department','category','priority','urgency','sentiment','requiredAction',\n                  'summary','entities','requestedApprovals','estimatedEffortHours','suggestedOwner','confidence'];\nlet parsed = null, valid = false, error = '';\ntry {\n  parsed = JSON.parse(raw.replace(/```json|```/g, '').trim());\n  const missing = required.filter(k => !(k in parsed));\n  const deptOk = ['HR','IT','Finance','Procurement','Operations','Legal'].includes(parsed.department);\n  if (missing.length) error = 'Missing keys: ' + missing.join(', ');\n  else if (!deptOk) error = 'Invalid department: ' + parsed.department;\n  else valid = true;\n} catch (e) { error = 'JSON parse failed: ' + e.message; }\nreturn [{ json: { ...base, aiRaw: raw.slice(0, 8000), classification: parsed, aiValid: valid,\n                  aiError: error, retryCount: ($json.retryCount || 0) + 1 } }];\n"
+      },
+      "id": "dd96d7e6-d1c1-45bb-90a1-f7c85c6725cf",
+      "name": "Validate Retry JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.aiValid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "abdf073d-485a-436c-80c8-9d9f5ad3a9fe",
+      "name": "Retry Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        380,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "05 - Error Handler Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "e950f0b2-55c2-4a53-a337-fec762111f1c",
+      "name": "Escalate AI Failure",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        600,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Promote classification.* to top-level columns for Sheets + routing\nconst c = $json.classification;\nreturn [{ json: { ...$json, department: c.department, category: c.category, priority: c.priority,\n  urgency: c.urgency, sentiment: c.sentiment, requiredAction: c.requiredAction, summary: c.summary,\n  entities: JSON.stringify(c.entities), requestedApprovals: JSON.stringify(c.requestedApprovals),\n  estimatedEffortHours: c.estimatedEffortHours, suggestedOwner: c.suggestedOwner,\n  aiConfidence: c.confidence, status: 'classified' } }];\n"
+      },
+      "id": "3e4f62dd-a4bf-463a-8657-f5b0461574d5",
+      "name": "Flatten Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "HR",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "HR"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "IT",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "IT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "Finance",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Finance"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "Procurement",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Procurement"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "Operations",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Operations"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "Legal",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Legal"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fee55af5-6e0e-4472-b8a0-76b67a02533e",
+      "name": "Route by Department",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        180,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// HR business rules \u2014 SLA, approval and routing policy\nconst j = $json; const cat = (j.category || '').toLowerCase();\nlet slaHours = 48, needsApproval = false, approvalChain = [], owner = 'HR Generalist', scheduleMeeting = false;\nif (cat.includes('leave'))       { slaHours = 24; needsApproval = true; approvalChain = ['manager']; }\nelse if (cat.includes('onboard')){ slaHours = 72; owner = 'HR Onboarding Lead'; scheduleMeeting = true; }\nelse if (cat.includes('offboard')){ slaHours = 24; needsApproval = true; approvalChain = ['manager','director']; owner = 'HR Operations'; }\nelse if (cat.includes('payroll')){ slaHours = 24; owner = 'Payroll Specialist'; needsApproval = true; approvalChain = ['finance']; }\nelse if (cat.includes('benefit')){ slaHours = 72; owner = 'Benefits Administrator'; }\nelse if (cat.includes('recruit')){ slaHours = 96; owner = 'Talent Acquisition'; scheduleMeeting = true; }\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, ruleSet: 'HR-v1' } }];\n"
+      },
+      "id": "f62dee29-8bb7-4368-a5fc-32cf79e5a272",
+      "name": "HR Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json; const cat = (j.category || '').toLowerCase();\nlet slaHours = 24, needsApproval = false, approvalChain = [], owner = 'IT Service Desk', scheduleMeeting = false;\nif (cat.includes('password'))      { slaHours = 2; owner = 'IT Service Desk L1'; }\nelse if (cat.includes('software')) { slaHours = 48; needsApproval = true; approvalChain = ['manager']; owner = 'IT Asset Management'; }\nelse if (cat.includes('hardware')||cat.includes('laptop')) { slaHours = 72; needsApproval = true; approvalChain = ['manager','it-director']; owner = 'IT Asset Management'; }\nelse if (cat.includes('vpn'))      { slaHours = 8; owner = 'Network Team'; }\nelse if (cat.includes('incident')) { slaHours = 4; owner = 'Incident Response'; scheduleMeeting = (j.priority === 'P1'); }\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, ruleSet: 'IT-v1' } }];\n"
+      },
+      "id": "bf3bcde7-c4a3-467f-ad5b-030730743f95",
+      "name": "IT Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json; const cat = (j.category || '').toLowerCase();\nconst amounts = (JSON.parse(j.entities || '{}').amounts || []);\nconst maxAmount = Math.max(0, ...amounts.map(a => Number(String(a).replace(/[^0-9.]/g, '')) || 0));\nlet slaHours = 48, needsApproval = true, approvalChain = ['manager'], owner = 'Finance Analyst', scheduleMeeting = false;\nif (cat.includes('invoice')) { owner = 'Accounts Payable'; }\nelse if (cat.includes('expense')) { slaHours = 72; owner = 'Expense Desk'; }\nelse if (cat.includes('budget')) { approvalChain = ['manager','director','finance']; scheduleMeeting = true; }\nelse if (cat.includes('purchase order') || cat.includes('po')) { owner = 'Procurement Finance'; }\nelse if (cat.includes('payment')) { slaHours = 24; owner = 'Treasury'; }\nif (maxAmount > 10000) approvalChain = [...new Set([...approvalChain, 'director', 'finance'])];\nif (maxAmount > 100000) approvalChain = [...new Set([...approvalChain, 'cfo'])];\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, detectedAmount: maxAmount, ruleSet: 'FIN-v1' } }];\n"
+      },
+      "id": "7fe439fa-c588-4ce8-8285-b85902a4b870",
+      "name": "Finance Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json; const cat = (j.category || '').toLowerCase();\nlet slaHours = 96, needsApproval = true, approvalChain = ['manager'], owner = 'Procurement Officer', scheduleMeeting = false;\nif (cat.includes('vendor'))   { slaHours = 120; approvalChain = ['manager','procurement-director']; scheduleMeeting = true; }\nelse if (cat.includes('purchase')) { approvalChain = ['manager','finance']; }\nelse if (cat.includes('asset'))    { slaHours = 72; owner = 'Asset Coordinator'; }\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, ruleSet: 'PROC-v1' } }];\n"
+      },
+      "id": "1360c1a3-d402-4e3d-be09-6fbf15e851ee",
+      "name": "Procurement Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json; const cat = (j.category || '').toLowerCase();\nlet slaHours = 48, needsApproval = false, approvalChain = [], owner = 'Operations Coordinator', scheduleMeeting = false;\nif (cat.includes('maintenance')) { slaHours = 24; owner = 'Facilities Maintenance'; }\nelse if (cat.includes('facility')) { slaHours = 24; owner = 'Facilities Manager'; }\nelse if (cat.includes('logistic')) { slaHours = 48; owner = 'Logistics Lead'; needsApproval = true; approvalChain = ['manager']; }\nif (j.priority === 'P1') { slaHours = 4; scheduleMeeting = true; }\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, ruleSet: 'OPS-v1' } }];\n"
+      },
+      "id": "da38b34d-2555-4c17-a862-36cb56ce32f7",
+      "name": "Operations Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json; const cat = (j.category || '').toLowerCase();\nlet slaHours = 120, needsApproval = true, approvalChain = ['legal-counsel'], owner = 'Legal Counsel', scheduleMeeting = false;\nif (cat.includes('contract'))  { slaHours = 96; scheduleMeeting = true; }\nelse if (cat.includes('policy')) { slaHours = 120; owner = 'Compliance Officer'; }\nelse if (cat.includes('compliance')) { slaHours = 48; owner = 'Compliance Officer'; approvalChain = ['legal-counsel','director']; }\nreturn [{ json: { ...j, slaHours, needsApproval, approvalChain: JSON.stringify(approvalChain),\n                  assignedOwner: owner, scheduleMeeting, ruleSet: 'LEG-v1' } }];\n"
+      },
+      "id": "321bd132-95c6-4bc2-93e5-9d46b512f8cc",
+      "name": "Legal Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 6
+      },
+      "id": "e5478965-e7d7-4528-8042-bc76c6f35b7e",
+      "name": "Merge Departments",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        660,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst j = $json;\nconst due = new Date(Date.now() + (j.slaHours || 48) * 3600 * 1000);\nreturn [{ json: { ...j, dueDate: due.toISOString(), status: 'routed' } }];\n"
+      },
+      "id": "2fe8294c-b984-4429-b6df-3e9d3f9cad76",
+      "name": "Compute Due Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "requestId"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "bc13c01e-4fef-419f-92ed-4085f21d86fc",
+      "name": "Update Request Record",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        320
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.needsApproval }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "e622096f-f45f-4b8b-b18a-06afbe1e9047",
+      "name": "Needs Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "06 - Escalation Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "1cb29821-6ce2-4c87-8075-6b7dcf67635e",
+      "name": "Call Escalation/Approval",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.scheduleMeeting }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "159a0f70-dac3-40bf-84ff-d00709618765",
+      "name": "Meeting Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "event",
+        "operation": "create",
+        "calendar": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_CALENDAR_ID || 'primary' }}",
+          "mode": "id"
+        },
+        "start": "={{ $now.plus({ days: 1 }).set({ hour: 10, minute: 0 }).toISO() }}",
+        "end": "={{ $now.plus({ days: 1 }).set({ hour: 10, minute: 30 }).toISO() }}",
+        "additionalFields": {
+          "summary": "=[{{ $json.requestId }}] {{ $json.category }} \u2014 kickoff",
+          "description": "={{ $json.summary }}\n\nOwner: {{ $json.assignedOwner }}\nPriority: {{ $json.priority }}",
+          "attendees": [
+            "={{ $json.sender }}"
+          ],
+          "conferenceDataUi": {
+            "conferenceDataValues": {
+              "conferenceSolution": "hangoutsMeet"
+            }
+          },
+          "guestsCanModify": true
+        }
+      },
+      "id": "4cfa29e9-4ac7-44b1-b9e9-4fa09eb31d43",
+      "name": "Schedule Kickoff (Calendar)",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        1760,
+        380
+      ],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Calendar OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "05 - Error Handler Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "3bc832bd-1e28-4566-a252-41997540a3a9",
+      "name": "Calendar Failure \u2192 Error Handler",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "task": "={{ $env.AIOPS_TASKLIST_ID || '@default' }}",
+        "title": "=[{{ $json.requestId }}] {{ $json.priority }} \u2014 {{ $json.category }}",
+        "additionalFields": {
+          "notes": "=Owner: {{ $json.assignedOwner }}\nStatus: {{ $json.status }}\nSummary: {{ $json.summary }}",
+          "dueDate": "={{ $json.dueDate }}"
+        }
+      },
+      "id": "4ba40712-65de-4d76-b64f-631acca62834",
+      "name": "Create Task (Google Tasks)",
+      "type": "n8n-nodes-base.googleTasks",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        620
+      ],
+      "credentials": {
+        "googleTasksOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Tasks OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "03 - Notification Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "ab51fb60-1d11-4cbc-aec3-7e0848c3ab4b",
+      "name": "Call Notification Workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1980,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structured audit-log record for the Shared Utility / Audit sheet\nconst now = new Date();\nreturn [{ json: {\n  workflow: '02 - AI Processing',\n  node: 'Pipeline Complete',\n  timestamp: now.toISOString(),\n  durationMs: $execution?.customData?.get?.('t0') ? (now.getTime() - Number($execution.customData.get('t0'))) : null,\n  input: JSON.stringify($json).slice(0, 5000),\n  status: 'success',\n  retryCount: $json.retryCount || 0,\n  executionId: $execution.id,\n}}];"
+      },
+      "id": "a90cc507-ece0-40ed-a54e-811fb5d5240e",
+      "name": "AI Audit Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "79340399-eb38-45cb-9137-06ad241d3803",
+      "name": "Write Audit (AI)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2420,
+        620
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "When Called by Intake": {
+      "main": [
+        [
+          {
+            "node": "Classify Request (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Request (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Validate AI JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate AI JSON": {
+      "main": [
+        [
+          {
+            "node": "JSON Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "JSON Valid?": {
+      "main": [
+        [
+          {
+            "node": "Flatten Classification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Backoff Before Retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backoff Before Retry": {
+      "main": [
+        [
+          {
+            "node": "Retry Classification (Strict)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Classification (Strict)": {
+      "main": [
+        [
+          {
+            "node": "Validate Retry JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Retry JSON": {
+      "main": [
+        [
+          {
+            "node": "Retry Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Valid?": {
+      "main": [
+        [
+          {
+            "node": "Flatten Classification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate AI Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten Classification": {
+      "main": [
+        [
+          {
+            "node": "Route by Department",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Department": {
+      "main": [
+        [
+          {
+            "node": "HR Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IT Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finance Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Procurement Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Operations Rules",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Legal Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HR Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IT Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Finance Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Procurement Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Operations Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Legal Rules": {
+      "main": [
+        [
+          {
+            "node": "Merge Departments",
+            "type": "main",
+            "index": 5
+          }
+        ]
+      ]
+    },
+    "Merge Departments": {
+      "main": [
+        [
+          {
+            "node": "Compute Due Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Due Date": {
+      "main": [
+        [
+          {
+            "node": "Update Request Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Request Record": {
+      "main": [
+        [
+          {
+            "node": "Needs Approval?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Approval?": {
+      "main": [
+        [
+          {
+            "node": "Call Escalation/Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Meeting Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Escalation/Approval": {
+      "main": [
+        [
+          {
+            "node": "Meeting Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Meeting Needed?": {
+      "main": [
+        [
+          {
+            "node": "Schedule Kickoff (Calendar)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Task (Google Tasks)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Kickoff (Calendar)": {
+      "main": [
+        [
+          {
+            "node": "Create Task (Google Tasks)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar Failure \u2192 Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Task (Google Tasks)": {
+      "main": [
+        [
+          {
+            "node": "Call Notification Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Notification Workflow": {
+      "main": [
+        [
+          {
+            "node": "AI Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Write Audit (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "ai-processing"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

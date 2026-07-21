@@ -1,0 +1,462 @@
+{
+  "name": "07 - Scheduled Analytics Workflow (Weekly)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * 5"
+            }
+          ]
+        }
+      },
+      "id": "7f013f2b-240b-4109-b272-a612ce9914d9",
+      "name": "Friday 16:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "a3060e1e-2b3d-440a-bf90-0ddda1626ec1",
+      "name": "Read Requests (Week)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -660,
+        220
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Errors",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "96cfebed-c713-4a58-b427-85cc33eda689",
+      "name": "Read Errors (Week)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -660,
+        400
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "id": "1a8e37a8-4bd0-47a7-920b-9a4422764c9c",
+      "name": "Merge Datasets",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        -440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst cutoff = Date.now() - 7 * 24 * 3600 * 1000;\nconst rows = $input.all().map(i => i.json);\nconst requests = rows.filter(r => r.requestId && new Date(r.receivedAt || 0).getTime() >= cutoff);\nconst errors = rows.filter(r => r.errorId && new Date(r.timestamp || 0).getTime() >= cutoff);\nconst by = (arr, key) => arr.reduce((m, r) => { const k = r[key] || 'Unknown'; m[k]=(m[k]||0)+1; return m; }, {});\nconst overdue = requests.filter(r => r.dueDate && new Date(r.dueDate) < new Date() &&\n                                     !['completed','rejected'].includes(r.status));\nreturn [{ json: {\n  weekEnding: new Date().toISOString().slice(0, 10),\n  totalRequests: requests.length,\n  byDepartment: by(requests, 'department'),\n  byCategory: by(requests, 'category'),\n  byPriority: by(requests, 'priority'),\n  bySentiment: by(requests, 'sentiment'),\n  overdueCount: overdue.length,\n  overdueSample: overdue.slice(0, 10).map(r => ({ id: r.requestId, dept: r.department, cat: r.category })),\n  errorCount: errors.length,\n  errorsByWorkflow: by(errors, 'sourceWorkflow'),\n  lowConfidence: requests.filter(r => Number(r.aiConfidence) < 0.6).length\n} }];\n"
+      },
+      "id": "eeb2183f-ac6d-4998-8a31-f2e889566e8f",
+      "name": "Aggregate Weekly Trends",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', temperature: 0.4, messages: [ { role: 'system', content: 'You are a COO-level operations consultant. From the weekly metrics JSON, write an executive summary as clean HTML (h3 sections, short paragraphs, one <ul> per section): 1) Top issues 2) Bottlenecks 3) Recurring problems 4) Department trends 5) Suggested improvements. Max 450 words. HTML body only.' }, { role: 'user', content: JSON.stringify($json) } ] }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "e3d24c41-b1ed-4393-b3b7-0e1cac12edbc",
+      "name": "Executive Summary (GPT)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst m = $('Aggregate Weekly Trends').first().json;\nconst body = $json.choices?.[0]?.message?.content || '<p>Summary unavailable.</p>';\nconst html = `\n<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:720px;margin:auto;color:#222\">\n  <h2 style=\"color:#1a56db\">Weekly Executive Summary \u2014 week ending ${m.weekEnding}</h2>\n  <p><b>${m.totalRequests}</b> requests processed \u00b7 <b>${m.overdueCount}</b> overdue \u00b7\n     <b>${m.errorCount}</b> system errors \u00b7 <b>${m.lowConfidence}</b> low-confidence classifications</p>\n  ${body}\n  <p style=\"font-size:11px;color:#999\">Generated by the Enterprise AI Operations Hub analytics engine.</p>\n</div>`;\nreturn [{ json: { ...m, reportHtml: html } }];\n"
+      },
+      "id": "13a53ea8-c55a-47ee-8967-98519721ba60",
+      "name": "Compose Weekly Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $env.AIOPS_EXEC_EMAILS }}",
+        "subject": "=Weekly Executive Summary \u2014 {{ $json.weekEnding }}",
+        "emailType": "html",
+        "message": "={{ $json.reportHtml }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "8f2273db-84c6-41f8-b096-f4d095f4247e",
+      "name": "Email Weekly Report",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Analytics",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "90fdda8d-ab60-4137-801e-d790736fbcab",
+      "name": "Store Weekly Analytics",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_EXEC_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:calendar: *Weekly summary {{ $json.weekEnding }}* \u2014 {{ $json.totalRequests }} requests, {{ $json.overdueCount }} overdue, {{ $json.errorCount }} errors. Full report emailed to executives.",
+        "otherOptions": {}
+      },
+      "id": "69f7cc9f-bcce-45d8-ba07-2e98d96d8e23",
+      "name": "Slack Exec Digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        300
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structured audit-log record for the Shared Utility / Audit sheet\nconst now = new Date();\nreturn [{ json: {\n  workflow: '07 - Scheduled Analytics',\n  node: 'Weekly Report Sent',\n  timestamp: now.toISOString(),\n  durationMs: $execution?.customData?.get?.('t0') ? (now.getTime() - Number($execution.customData.get('t0'))) : null,\n  input: JSON.stringify($json).slice(0, 5000),\n  status: 'success',\n  retryCount: $json.retryCount || 0,\n  executionId: $execution.id,\n}}];"
+      },
+      "id": "fb193e29-74bb-4a70-a1c7-b80f11ed0b0b",
+      "name": "Analytics Audit Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "6b6c4842-6419-468c-8f92-6236b27a2b31",
+      "name": "Write Audit (Analytics)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Friday 16:00 Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Requests (Week)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Errors (Week)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Requests (Week)": {
+      "main": [
+        [
+          {
+            "node": "Merge Datasets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Errors (Week)": {
+      "main": [
+        [
+          {
+            "node": "Merge Datasets",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Datasets": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Weekly Trends",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Weekly Trends": {
+      "main": [
+        [
+          {
+            "node": "Executive Summary (GPT)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Executive Summary (GPT)": {
+      "main": [
+        [
+          {
+            "node": "Compose Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Weekly Report": {
+      "main": [
+        [
+          {
+            "node": "Email Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Weekly Report": {
+      "main": [
+        [
+          {
+            "node": "Store Weekly Analytics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Weekly Analytics": {
+      "main": [
+        [
+          {
+            "node": "Slack Exec Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Exec Digest": {
+      "main": [
+        [
+          {
+            "node": "Analytics Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analytics Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Write Audit (Analytics)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "analytics"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

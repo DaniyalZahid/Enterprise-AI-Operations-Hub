@@ -1,0 +1,18 @@
+flowchart LR
+    G[Gmail Inbox] --> W1[01 Main Intake]
+    W1 -->|dedup, extract, register| W2[02 AI Processing]
+    W2 -->|classify + route| W6[06 Escalation / Approvals]
+    W2 --> CAL[Google Calendar]
+    W2 --> TSK[Google Tasks]
+    W2 --> W3[03 Notification]
+    W6 --> W3
+    W3 --> SL[Slack]
+    W3 --> MT[MS Teams]
+    W3 --> EM[HTML Email]
+    CRON1[Daily 07:00] --> W4[04 Reporting]
+    CRON2[Friday 16:00] --> W7[07 Weekly Analytics]
+    CRON3[Every 15 min] --> W8[08 Health Monitor]
+    W1 & W2 & W3 & W4 & W6 & W7 -. on error .-> W5[05 Error Handler]
+    W1 & W2 & W3 & W4 & W5 & W6 & W7 --> DB[(Google Sheets DB)]
+    W4 & W7 --> EXEC[Executive Email]
+    W5 & W8 --> ALERT[Slack Alerts + Admin Email]

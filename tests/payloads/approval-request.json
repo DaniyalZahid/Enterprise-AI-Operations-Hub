@@ -1,0 +1,10 @@
+{
+  "requestId": "REQ-20260720-TEST0001",
+  "approvalChain": "[\"manager\",\"finance\"]",
+  "sender": "jane.doe@yourco.com",
+  "category": "Invoice approval",
+  "summary": "Approve Meridian Ltd invoice of USD 15,400.",
+  "priority": "P2",
+  "department": "Finance",
+  "detectedAmount": 15400
+}

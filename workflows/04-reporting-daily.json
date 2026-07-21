@@ -1,0 +1,412 @@
+{
+  "name": "04 - Reporting Workflow (Daily)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "d4397b2f-66ce-4d5f-b20d-7142d03cbb73",
+      "name": "Daily 07:00 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Requests",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "2e4fe5e3-0bb2-46c8-af05-2356ed9de00e",
+      "name": "Read Requests",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -660,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Daily KPI computation over the Requests table\nconst rows = $input.all().map(i => i.json);\nconst since = Date.now() - 24 * 3600 * 1000;\nconst recent = rows.filter(r => new Date(r.receivedAt || 0).getTime() >= since);\nconst by = (arr, key) => arr.reduce((m, r) => { const k = r[key] || 'Unknown'; m[k] = (m[k]||0)+1; return m; }, {});\nconst done = rows.filter(r => r.status === 'completed');\nconst avg = (arr, f) => arr.length ? arr.reduce((s, r) => s + (Number(f(r)) || 0), 0) / arr.length : 0;\nconst kpis = {\n  reportDate: new Date().toISOString().slice(0, 10),\n  received24h: recent.length,\n  totalRequests: rows.length,\n  completed: done.length,\n  pending: rows.filter(r => !['completed','rejected'].includes(r.status)).length,\n  escalated: rows.filter(r => r.status === 'escalated').length,\n  avgProcessingHours: Math.round(avg(done, r => (new Date(r.completedAt||r.receivedAt) - new Date(r.receivedAt)) / 3600000) * 10) / 10,\n  avgAiConfidence: Math.round(avg(rows, r => r.aiConfidence) * 100) / 100,\n  byDepartment: JSON.stringify(by(recent, 'department')),\n  topCategories: JSON.stringify(Object.entries(by(recent, 'category')).sort((a,b)=>b[1]-a[1]).slice(0,5)),\n};\nreturn [{ json: kpis }];\n"
+      },
+      "id": "8d7e7d7c-969d-4410-9590-315d2dc35bb2",
+      "name": "Compute KPIs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Analytics",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "1549ffbd-882e-48d1-b3c0-a6b35a7818c1",
+      "name": "Store KPIs (Analytics)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -220,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.AIOPS_OPENAI_MODEL || 'gpt-4o', temperature: 0.3, messages: [ { role: 'system', content: 'You are an operations analyst. Given daily KPI JSON, write 3 short executive bullet insights in plain HTML <li> elements, no wrapper.' }, { role: 'user', content: JSON.stringify($json) } ] }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "0b831837-e7e6-4736-8ab8-29a51897ddd1",
+      "name": "AI Commentary (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        300
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "OpenAI API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst k = $('Compute KPIs').first().json;\nconst insights = $json.choices?.[0]?.message?.content || '<li>No AI commentary available.</li>';\nconst dept = Object.entries(JSON.parse(k.byDepartment || '{}'))\n  .map(([d, n]) => `<tr><td style=\"padding:6px 12px;border-bottom:1px solid #eee\">${d}</td><td style=\"padding:6px 12px;border-bottom:1px solid #eee;text-align:right\">${n}</td></tr>`).join('');\nconst card = (label, value) => `<td style=\"padding:16px;background:#f6f8fa;border-radius:8px;text-align:center\"><div style=\"font-size:26px;font-weight:700;color:#1a56db\">${value}</div><div style=\"font-size:12px;color:#555\">${label}</div></td>`;\nconst html = `\n<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:680px;margin:auto;color:#222\">\n  <h2 style=\"color:#1a56db\">AI Operations Hub \u2014 Daily Report (${k.reportDate})</h2>\n  <table width=\"100%\" cellspacing=\"8\"><tr>\n    ${card('Received (24h)', k.received24h)}${card('Completed', k.completed)}\n    ${card('Pending', k.pending)}${card('Escalated', k.escalated)}\n  </tr><tr>\n    ${card('Avg Processing (h)', k.avgProcessingHours)}${card('Avg AI Confidence', k.avgAiConfidence)}\n    <td colspan=\"2\"></td>\n  </tr></table>\n  <h3>Requests by Department (24h)</h3>\n  <table width=\"100%\" style=\"border-collapse:collapse\">${dept || '<tr><td>No data</td></tr>'}</table>\n  <h3>Analyst Insights</h3><ul>${insights}</ul>\n  <p style=\"font-size:11px;color:#999\">Generated automatically by the Enterprise AI Operations Hub.</p>\n</div>`;\nreturn [{ json: { ...k, dashboardHtml: html } }];\n"
+      },
+      "id": "60a7f3bf-90fa-447c-8705-fe1a81251611",
+      "name": "Build HTML Dashboard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $env.AIOPS_EXEC_EMAILS }}",
+        "subject": "=Daily Operations Report \u2014 {{ $json.reportDate }}",
+        "emailType": "html",
+        "message": "={{ $json.dashboardHtml }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "f7292ab8-aed7-41bc-906c-3b6e60244eb1",
+      "name": "Email Executives",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        440,
+        300
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SLACK_EXEC_CHANNEL }}",
+          "mode": "id"
+        },
+        "text": "=:bar_chart: *Daily report {{ $json.reportDate }}* \u2014 received: {{ $json.received24h }}, completed: {{ $json.completed }}, pending: {{ $json.pending }}, escalated: {{ $json.escalated }}, avg AI confidence: {{ $json.avgAiConfidence }}",
+        "otherOptions": {}
+      },
+      "id": "2f6aea9a-bf79-42e7-b9d7-f5771348fe43",
+      "name": "Slack KPI Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Slack OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structured audit-log record for the Shared Utility / Audit sheet\nconst now = new Date();\nreturn [{ json: {\n  workflow: '04 - Reporting',\n  node: 'Daily Report Sent',\n  timestamp: now.toISOString(),\n  durationMs: $execution?.customData?.get?.('t0') ? (now.getTime() - Number($execution.customData.get('t0'))) : null,\n  input: JSON.stringify($json).slice(0, 5000),\n  status: 'success',\n  retryCount: $json.retryCount || 0,\n  executionId: $execution.id,\n}}];"
+      },
+      "id": "66b0f467-9b7f-40af-a22a-8ba6cbe51bf4",
+      "name": "Reporting Audit Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.AIOPS_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AuditLogs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "dfeec72b-66a5-4b4a-9ccb-f7f0c5567d6a",
+      "name": "Write Audit (Reporting)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1100,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_AFTER_IMPORT",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "05 - Error Handler Workflow",
+          "mode": "list"
+        },
+        "workflowInputs": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "af70d4a9-31f3-45e7-91e6-2a77f9bed475",
+      "name": "Reporting Failure \u2192 Error Handler",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 07:00 Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Requests",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Requests": {
+      "main": [
+        [
+          {
+            "node": "Compute KPIs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute KPIs": {
+      "main": [
+        [
+          {
+            "node": "Store KPIs (Analytics)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store KPIs (Analytics)": {
+      "main": [
+        [
+          {
+            "node": "AI Commentary (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Commentary (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Build HTML Dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML Dashboard": {
+      "main": [
+        [
+          {
+            "node": "Email Executives",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Executives": {
+      "main": [
+        [
+          {
+            "node": "Slack KPI Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack KPI Summary": {
+      "main": [
+        [
+          {
+            "node": "Reporting Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reporting Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Write Audit (Reporting)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "timezone": "Asia/Karachi"
+  },
+  "pinData": {},
+  "tags": [
+    {
+      "name": "AI-Ops-Hub"
+    },
+    {
+      "name": "reporting"
+    }
+  ],
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "ai-ops-hub"
+  }
+}

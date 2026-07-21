@@ -1,0 +1,5 @@
+.env
+*.env
+!config/.env.example
+node_modules/
+.DS_Store
